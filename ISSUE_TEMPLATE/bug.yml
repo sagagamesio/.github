@@ -1,0 +1,51 @@
+name: Bug report
+description: Something is broken — report it here so it gets fixed and tracked.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting it. A bug is a record of work: it stays open until the fix is verified live.
+  - type: dropdown
+    id: product
+    attributes:
+      label: Product
+      description: Which part of SAGA is broken?
+      options:
+        - Games
+        - Launcher
+        - Studio
+        - Developers
+        - Create
+        - SIM
+        - Core
+        - Organization / GitHub
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you see, and what did you expect to see instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: How can someone see the same problem, step by step?
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where did you see it?
+      options:
+        - Web — desktop
+        - Web — phone
+        - Expo app
+        - GitHub
+        - Other
+    validations:
+      required: true

@@ -1,0 +1,39 @@
+name: Feature request
+description: A new capability or improvement for a SAGA product.
+title: "[Feature]: "
+labels: ["feature"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe the feature the way a customer would feel it, not just the screen it lives on.
+  - type: dropdown
+    id: product
+    attributes:
+      label: Product
+      description: Which part of SAGA does this belong to?
+      options:
+        - Games
+        - Launcher
+        - Studio
+        - Developers
+        - Create
+        - SIM
+        - Core
+        - Organization / GitHub
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What should it do?
+      description: The feature, in plain words — what happens, for whom, end to end.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why does it matter?
+      description: What does it fix, enable, or make better?
+    validations:
+      required: false

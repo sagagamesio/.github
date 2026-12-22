@@ -1,0 +1,35 @@
+name: Task
+description: A piece of work to do — setup, migration, verification, or operations.
+title: "[Task]: "
+labels: ["task"]
+body:
+  - type: dropdown
+    id: product
+    attributes:
+      label: Product
+      description: Which part of SAGA does this work belong to?
+      options:
+        - Games
+        - Launcher
+        - Studio
+        - Developers
+        - Create
+        - SIM
+        - Core
+        - Organization / GitHub
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What needs to be done?
+      description: The work, and what "done" looks like when it is verified.
+    validations:
+      required: true
+  - type: checkboxes
+    id: owner-only
+    attributes:
+      label: Owner-only step?
+      description: Tick this if only the account owner can do it (a paste, a purchase, a setting only they can change).
+      options:
+        - label: This needs the owner's hands — assign it to the owner and label it needs-owner
