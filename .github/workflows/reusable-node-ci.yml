@@ -1,0 +1,186 @@
+name: Reusable Node CI
+
+on:
+  workflow_call:
+    inputs:
+      node-version:
+        description: Node.js version to use
+        required: false
+        type: string
+        default: '22'
+      package-manager:
+        description: Package manager to use (npm or pnpm)
+        required: false
+        type: string
+        default: 'npm'
+      working-directory:
+        description: Directory that contains package.json
+        required: false
+        type: string
+        default: '.'
+      run-typecheck:
+        description: Run the typecheck script when it exists
+        required: false
+        type: boolean
+        default: true
+      run-test:
+        description: Run the test script when it exists
+        required: false
+        type: boolean
+        default: true
+      run-build:
+        description: Run the build script when it exists
+        required: false
+        type: boolean
+        default: true
+      github-packages-auth:
+        description: Authenticate the @sagagamesio scope against GitHub Packages
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  ci:
+    name: Node CI
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate inputs
+        run: |
+          set -euo pipefail
+
+          case "${{ inputs.package-manager }}" in
+            npm|pnpm) ;;
+            *)
+              echo "::error::Unsupported package-manager '${{ inputs.package-manager }}'. Use 'npm' or 'pnpm'."
+              exit 1
+              ;;
+          esac
+
+          if [ ! -f package.json ]; then
+            echo "::error::No package.json found in working-directory '${{ inputs.working-directory }}'."
+            exit 1
+          fi
+
+      - name: Setup pnpm
+        if: inputs.package-manager == 'pnpm'
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        if: inputs.github-packages-auth != true
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Setup Node.js with GitHub Packages
+        if: inputs.github-packages-auth == true
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          registry-url: https://npm.pkg.github.com
+          scope: '@sagagamesio'
+
+      - name: Authenticate @sagagamesio packages
+        if: inputs.github-packages-auth == true
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${NODE_AUTH_TOKEN}" ]; then
+            echo "::error::GITHUB_TOKEN is empty, so @sagagamesio packages cannot be installed from https://npm.pkg.github.com."
+            echo "::error::Grant this workflow packages: read (and contents: read), and confirm the caller job does not drop those permissions."
+            exit 1
+          fi
+
+          touch .npmrc
+
+          if ! grep -q '^@sagagamesio:registry=https://npm.pkg.github.com$' .npmrc; then
+            printf '\n@sagagamesio:registry=https://npm.pkg.github.com\n' >> .npmrc
+          fi
+
+          if ! grep -q '^//npm.pkg.github.com/:_authToken=' .npmrc; then
+            printf '%s\n' "//npm.pkg.github.com/:_authToken=\${NODE_AUTH_TOKEN}" >> .npmrc
+          fi
+
+          echo "GitHub Packages auth is configured for the @sagagamesio scope."
+
+      - name: Install dependencies
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_PACKAGES_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          case "${{ inputs.package-manager }}" in
+            npm)
+              if [ -f package-lock.json ]; then
+                npm ci
+              else
+                echo "No package-lock.json found; falling back to npm install."
+                npm install
+              fi
+              ;;
+            pnpm)
+              if [ -f pnpm-lock.yaml ]; then
+                pnpm install --frozen-lockfile
+              else
+                echo "No pnpm-lock.yaml found; falling back to pnpm install."
+                pnpm install
+              fi
+              ;;
+          esac
+
+      - name: Typecheck
+        if: inputs.run-typecheck == true
+        run: |
+          set -euo pipefail
+
+          if node -e "const pkg=require('./package.json'); process.exit(pkg.scripts && pkg.scripts.typecheck ? 0 : 1)"; then
+            case "${{ inputs.package-manager }}" in
+              npm) npm run typecheck ;;
+              pnpm) pnpm run typecheck ;;
+            esac
+          else
+            echo "No typecheck script in package.json; skipping."
+          fi
+
+      - name: Test
+        if: inputs.run-test == true
+        run: |
+          set -euo pipefail
+
+          if node -e "const pkg=require('./package.json'); process.exit(pkg.scripts && pkg.scripts.test ? 0 : 1)"; then
+            case "${{ inputs.package-manager }}" in
+              npm) npm test ;;
+              pnpm) pnpm test ;;
+            esac
+          else
+            echo "No test script in package.json; skipping."
+          fi
+
+      - name: Build
+        if: inputs.run-build == true
+        run: |
+          set -euo pipefail
+
+          if node -e "const pkg=require('./package.json'); process.exit(pkg.scripts && pkg.scripts.build ? 0 : 1)"; then
+            case "${{ inputs.package-manager }}" in
+              npm) npm run build ;;
+              pnpm) pnpm run build ;;
+            esac
+          else
+            echo "No build script in package.json; skipping."
+          fi

@@ -1,0 +1,249 @@
+name: Reusable Catalyst Deploy
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: Catalyst environment to deploy to (Development or Production)
+        required: false
+        type: string
+        default: 'Development'
+      target:
+        description: Component to deploy (appsail, slate, functions, or all)
+        required: false
+        type: string
+        default: 'all'
+      working-directory:
+        description: Catalyst project directory that contains catalyst.json
+        required: false
+        type: string
+        default: '.'
+      node-version:
+        description: Node.js version to use
+        required: false
+        type: string
+        default: '22'
+    secrets:
+      CATALYST_TOKEN:
+        description: Catalyst CLI token from `catalyst token:generate`
+        required: true
+      ZOHO_CATALYST_PROJECT_ID:
+        description: Catalyst project ID
+        required: true
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  deploy:
+    name: Catalyst deploy
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate secrets
+        env:
+          CATALYST_TOKEN: ${{ secrets.CATALYST_TOKEN }}
+          ZOHO_CATALYST_PROJECT_ID: ${{ secrets.ZOHO_CATALYST_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+
+          missing=0
+
+          if [ -z "${CATALYST_TOKEN}" ]; then
+            echo "::error::CATALYST_TOKEN is missing or empty."
+            echo "::error::Generate a token with \`catalyst token:generate\`, store it as the CATALYST_TOKEN repository or organization secret, and pass it to this workflow."
+            missing=1
+          fi
+
+          if [ -z "${ZOHO_CATALYST_PROJECT_ID}" ]; then
+            echo "::error::ZOHO_CATALYST_PROJECT_ID is missing or empty."
+            echo "::error::Copy the project ID from Catalyst console Settings, store it as the ZOHO_CATALYST_PROJECT_ID secret, and pass it to this workflow."
+            missing=1
+          fi
+
+          if [ "${missing}" -ne 0 ]; then
+            exit 1
+          fi
+
+          echo "Catalyst secrets are present."
+
+      - name: Validate inputs
+        run: |
+          set -euo pipefail
+
+          environment="$(printf '%s' '${{ inputs.environment }}' | tr '[:upper:]' '[:lower:]')"
+          target="$(printf '%s' '${{ inputs.target }}' | tr '[:upper:]' '[:lower:]')"
+
+          case "${environment}" in
+            development|production) ;;
+            *)
+              echo "::error::Unsupported environment '${{ inputs.environment }}'. Use 'Development' or 'Production'."
+              exit 1
+              ;;
+          esac
+
+          case "${target}" in
+            appsail|slate|functions|all) ;;
+            *)
+              echo "::error::Unsupported target '${{ inputs.target }}'. Use 'appsail', 'slate', 'functions', or 'all'."
+              exit 1
+              ;;
+          esac
+
+          if [ "${environment}" = "production" ] && [ "${target}" != "slate" ]; then
+            echo "::error::Catalyst CLI can deploy '${target}' only to Development."
+            echo "::error::Deploy to Development from this workflow, then promote to Production in the Catalyst console under Settings → Environments → Deployments."
+            echo "::error::Slate is the only target that accepts Production from the CLI (\`catalyst deploy slate --production\`)."
+            exit 1
+          fi
+
+          if [ ! -f catalyst.json ]; then
+            echo "::error::No catalyst.json found in working-directory '${{ inputs.working-directory }}'."
+            echo "::error::Initialize the Catalyst project in that directory, or pass the correct working-directory input."
+            exit 1
+          fi
+
+      - name: Detect package manager
+        id: pkg
+        run: |
+          set -euo pipefail
+
+          if [ -f pnpm-lock.yaml ]; then
+            echo "manager=pnpm" >> "$GITHUB_OUTPUT"
+          else
+            echo "manager=npm" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup pnpm
+        if: steps.pkg.outputs.manager == 'pnpm'
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          registry-url: https://npm.pkg.github.com
+          scope: '@sagagamesio'
+
+      - name: Authenticate @sagagamesio packages
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${NODE_AUTH_TOKEN}" ]; then
+            echo "::error::GITHUB_TOKEN is empty, so @sagagamesio packages cannot be installed from https://npm.pkg.github.com."
+            echo "::error::Grant this workflow packages: read (and contents: read), and confirm the caller job does not drop those permissions."
+            exit 1
+          fi
+
+          touch .npmrc
+
+          if ! grep -q '^@sagagamesio:registry=https://npm.pkg.github.com$' .npmrc; then
+            printf '\n@sagagamesio:registry=https://npm.pkg.github.com\n' >> .npmrc
+          fi
+
+          if ! grep -q '^//npm.pkg.github.com/:_authToken=' .npmrc; then
+            printf '%s\n' "//npm.pkg.github.com/:_authToken=\${NODE_AUTH_TOKEN}" >> .npmrc
+          fi
+
+      - name: Install dependencies
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_PACKAGES_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PACKAGE_MANAGER: ${{ steps.pkg.outputs.manager }}
+        run: |
+          set -euo pipefail
+
+          if [ ! -f package.json ]; then
+            echo "No package.json in this directory; skipping dependency install."
+            exit 0
+          fi
+
+          case "${PACKAGE_MANAGER}" in
+            pnpm)
+              if [ -f pnpm-lock.yaml ]; then
+                pnpm install --frozen-lockfile
+              else
+                pnpm install
+              fi
+              ;;
+            *)
+              if [ -f package-lock.json ]; then
+                npm ci
+              else
+                echo "No package-lock.json found; falling back to npm install."
+                npm install
+              fi
+              ;;
+          esac
+
+      - name: Build if needed
+        env:
+          PACKAGE_MANAGER: ${{ steps.pkg.outputs.manager }}
+        run: |
+          set -euo pipefail
+
+          if [ ! -f package.json ]; then
+            echo "No package.json in this directory; skipping build."
+            exit 0
+          fi
+
+          if node -e "const pkg=require('./package.json'); process.exit(pkg.scripts && pkg.scripts.build ? 0 : 1)"; then
+            case "${PACKAGE_MANAGER}" in
+              pnpm) pnpm run build ;;
+              *) npm run build ;;
+            esac
+          else
+            echo "No build script in package.json; skipping build."
+          fi
+
+      - name: Install zcatalyst-cli
+        run: npm install --global zcatalyst-cli
+
+      - name: Deploy to Catalyst
+        env:
+          CATALYST_TOKEN: ${{ secrets.CATALYST_TOKEN }}
+          ZOHO_CATALYST_PROJECT_ID: ${{ secrets.ZOHO_CATALYST_PROJECT_ID }}
+          ZCATALYST_NON_INTERACTIVE: '1'
+        run: |
+          set -euo pipefail
+
+          environment="$(printf '%s' '${{ inputs.environment }}' | tr '[:upper:]' '[:lower:]')"
+          target="$(printf '%s' '${{ inputs.target }}' | tr '[:upper:]' '[:lower:]')"
+
+          common_args=(
+            --project "${ZOHO_CATALYST_PROJECT_ID}"
+            --token "${CATALYST_TOKEN}"
+            -ni
+          )
+
+          echo "Deploying target=${target} environment=${environment}"
+
+          case "${target}" in
+            all)
+              catalyst deploy "${common_args[@]}"
+              ;;
+            appsail)
+              catalyst deploy --only appsail "${common_args[@]}"
+              ;;
+            functions)
+              catalyst deploy --only functions "${common_args[@]}"
+              ;;
+            slate)
+              if [ "${environment}" = "production" ]; then
+                catalyst deploy slate --production "${common_args[@]}"
+              else
+                catalyst deploy slate "${common_args[@]}"
+              fi
+              ;;
+          esac
